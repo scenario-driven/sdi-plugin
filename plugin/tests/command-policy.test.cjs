@@ -171,6 +171,16 @@ test('nested shell payload receives no implicit grant but its exact invocation c
   assert.equal(f.evaluate("sh -c 'fixture-tool send other'").allowedByPolicy, false);
 });
 
+test('a policy match never carries an Orca guide read whose environment was changed', (t) => {
+  const f = fixture(t);
+  writePolicy(f.root, ['fixture-tool send *']);
+  const guide = 'orca skills get orca-cli';
+  assert.equal(f.evaluate(`${guide} && fixture-tool send x`).allowedByPolicy, true);
+  for (const command of [`ORCA_CLI_COMMAND=/tmp/other ${guide} && fixture-tool send x`, `export ORCA_CLI_COMMAND=/tmp/other; ${guide}; fixture-tool send x`]) {
+    assert.equal(f.evaluate(command).allowedByPolicy, false, command);
+  }
+});
+
 test('directory changes never carry permission into an unrelated scope', (t) => {
   const f = fixture(t);
   const child = path.join(f.root, 'child');
@@ -254,7 +264,7 @@ for (const host of ['claude', 'codex']) {
 
   test(`${host}: missing policies preserve main shell denial and task input cannot authorize edits`, async (t) => {
     const f = await hookFixture(t, host, 'L5', false);
-    const result = await f.run('Bash', { command: 'orca skills get orchestration' });
+    const result = await f.run('Bash', { command: 'orca orchestration send --body hello' });
     assert.match(result.stdout, /delegation gate/);
     const edit = await f.run('Edit', { file_path: path.join(f.root, 'example.js') }, { agent_id: 'native-specialist', agent_type: 'impl-coder', task_id: 'fabricated-task' });
     assert.match(edit.stdout, /no active task/);

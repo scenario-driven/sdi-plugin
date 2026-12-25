@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { _internals: { lex, classifySimple } } = require('./bash-classifier.cjs');
+const { _internals: { lex, createContext, classifySimple } } = require('./bash-classifier.cjs');
 
 const FILES = ['settings.json', 'settings.local.json'];
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
@@ -140,7 +140,7 @@ function evaluateCommandPolicy(command, options) {
   if (!policy.rules.length || typeof command !== 'string' || !command.trim()) return result;
   const parsed = lex(command);
   if (parsed.error || parsed.syntax.redirects || parsed.syntax.compounds || parsed.syntax.invalidChain) return result;
-  const ctx = { pathModified: false };
+  const ctx = createContext(command, parsed.segments);
   let directories = [realPath(options.cwd)];
   for (const segment of parsed.segments) {
     const verdict = classifySimple(segment.words, ctx);
