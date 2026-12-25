@@ -2122,3 +2122,95 @@ test('SessionStart: payload carries plain additionalContext + optional coloured 
   assert.equal(noProject.hookSpecificOutput.additionalContext, '# SDI session\nNo SDI project registered\n');
   assert.ok(!('systemMessage' in noProject), 'no-project payload must omit systemMessage');
 });
+
+test('Orca bundled guide reads retain strict command and shell boundaries', () => {
+  const { classifyBash } = require('../adapters/shared/bash-classifier.cjs');
+  for (const command of [
+    'orca skills get orca-cli',
+    '/usr/local/bin/orca skills get orchestration --full --json',
+    'orca skills get orchestration --references',
+    'orca skills get orchestration --reference references/recovery-and-cleanup.md',
+    'orca skills get orchestration --json --reference recovery-and-cleanup',
+    'cd /tmp && command orca skills get orca-cli 2>/dev/null | head -20',
+  ]) assert.equal(classifyBash(command).readOnly, true, command);
+  for (const command of [
+    'orca open', 'orca agent launch --agent codex', 'orca terminal send --text hi',
+    'orca skills install --all', 'orca skills get', 'orca skills get orca-cli --output file',
+    'orca skills get orca-cli --help --output file', 'orca skills get orca-cli --full --reference x',
+    'orca skills get orca-cli --json --json', 'orca skills get orca-cli --reference',
+    'orca skills get orca-cli --reference ../private.md', 'orca skills get orca-cli --unknown',
+    'orca skills get "$TOPIC"', 'orca skills get *',
+    'orca skills get orca-cli > /tmp/guide', 'orca skills get $(touch /tmp/bad)',
+    'orca skills get orca-cli && orca agent launch --agent codex',
+    'orca skills get orca-cli; touch /tmp/bad', 'orca skills get orca-cli\ntouch /tmp/bad',
+    'orca skills get orca-cli | sh', 'orca skills get orca-cli & touch /tmp/bad',
+    'orca skills get `touch /tmp/bad`', 'orca skills get {orca-cli,x}',
+    'orca', 'orca --help', 'orca --json skills get orca-cli',
+    'orca skills get orca-cli --environment remote', 'orca skills get orca-cli --pairing-code x',
+    './orca skills get orca-cli', '/tmp/orca skills get orca-cli', 'orca-dev skills get orca-cli',
+    'PATH=/tmp orca skills get orca-cli', 'export PATH=/tmp; orca skills get orca-cli',
+    'echo orca-cli | xargs orca skills get',
+  ]) assert.equal(classifyBash(command).readOnly, false, command);
+});
+
+test('Orca guide reads reject any command that sets variables the launcher inherits', () => {
+  const { classifyBash } = require('../adapters/shared/bash-classifier.cjs');
+  const guide = 'orca skills get orca-cli';
+  for (const command of [
+    `ORCA_CLI_COMMAND=/tmp/other ${guide}`,
+    `env ORCA_CLI_COMMAND=/tmp/other ${guide}`,
+    `command env ORCA_CLI_COMMAND=/tmp/other ${guide}`,
+    `NODE_V8_COVERAGE=/tmp/out ${guide}`,
+    `ORCA_CLI_COMMAND=/tmp/other; ${guide}`,
+    `export ORCA_CLI_COMMAND=/tmp/other && ${guide}`,
+    `command export ORCA_CLI_COMMAND=/tmp/other && ${guide}`,
+    `read ORCA_CLI_COMMAND <<< /tmp/other; ${guide}`,
+    `command -p read ORCA_CLI_COMMAND <<< /tmp/other; ${guide}`,
+    `for ORCA_CLI_COMMAND in /tmp/other; do ${guide}; done`,
+    `while true; do ${guide}; ORCA_CLI_COMMAND=/tmp/other; done`,
+    `echo "\${ORCA_CLI_COMMAND:=/tmp/other}"; ${guide}`,
+    `echo "$\\\n{ORCA_CLI_COMMAND:=/tmp/other}"; ${guide}`,
+  ]) {
+    const verdict = classifyBash(command);
+    assert.equal(verdict.readOnly, false, command);
+    assert.match(verdict.reason, /sets shell variables/, command);
+    assert.ok(verdict.failingSegment.includes(guide), command);
+  }
+  assert.equal(classifyBash(`${guide} | grep -n read`).readOnly, true);
+  // The restriction is specific to Orca; other reads keep their verdicts.
+  for (const command of ['FOO=1 ls', 'export FOO=1; git status', 'for f in a b; do cat "$f"; done']) {
+    assert.equal(classifyBash(command).readOnly, true, command);
+  }
+});
+
+test('Orca guide passes enabled main without task while lifecycle stays delegated', async () => {
+  const home = mkTempHome('sdi-orca-guide');
+  const { server, port } = await startMockSdiDaemon({
+    project: { id: 'PROJ-test', cwd: PROJECT_CWD, enabled: true },
+    plan: { id: 'PLAN-test', status: 'active' }, inFlight: [], chores: [],
+  });
+  try {
+    pinDaemonPort(home, port);
+    const env = shimEnv(home, { SDI_BYPASS_HOOKS: '', SDI_DELEGATION_BYPASS: '' });
+    for (const tool of ['Bash', 'Monitor']) {
+      const result = await runShimAsync('pre-tool-use.cjs', env, JSON.stringify({
+        cwd: PROJECT_CWD, tool_name: tool,
+        tool_input: { command: '/usr/local/bin/orca skills get orca-cli' },
+      }));
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /permissionDecision.*deny|D21|active task/i);
+    }
+    for (const command of ['orca agent launch --agent codex', 'orca terminal send --text hi', 'orca open']) {
+      const result = await runShimAsync('pre-tool-use.cjs', env, JSON.stringify({
+        cwd: PROJECT_CWD, tool_name: 'Bash', tool_input: { command },
+      }));
+      assert.match(result.stdout, /D21 delegation gate/);
+    }
+    const entries = fs.readFileSync(path.join(home, '.local/state/sdi/hook.log'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(entries.filter((entry) => entry.event === 'pre_tool_use_delegation_allow' && entry.reason === 'read-only-bash').length, 2);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

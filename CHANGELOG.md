@@ -8,6 +8,15 @@ Scope: commands, hooks, MCP read tools, and breaking wire-shape changes. The
 workspace `[workspace.package].version` is the single source of truth and is
 mirrored by the plugin manifest (`plugin/.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Fixed
+- The delegation gate recognizes `orca skills get <topic>`, which prints a guide
+  bundled with the Orca CLI, as read-only. Arguments must be literal and the
+  command must not set shell variables, because the launcher can be redirected
+  to another program through its environment. Every other Orca command keeps its
+  existing delegation restriction.
+
 ## [0.11.1] - 2026-10-23
 
 ### Fixed

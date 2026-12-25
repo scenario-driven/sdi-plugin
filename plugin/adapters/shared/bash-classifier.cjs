@@ -1330,6 +1330,35 @@ function securityVerdict(args) {
   const sub = args[0] ? args[0].value : '';
   return ['find-identity', 'find-certificate', 'list-keychains', 'show-keychain-info', 'verify-cert'].includes(sub) ? OK : no(`\`security ${sub}\` is not a read-only keychain query`);
 }
+
+// Orca — only bundled guide reads. Lifecycle and message commands mutate. The
+// launcher runs whatever program `ORCA_CLI_COMMAND` names, so a guide read also
+// requires that the command line sets no variable (`createContext`).
+function orcaVerdict(args, ctx) {
+  if (ctx.setsVariables !== false) return no('the command also sets shell variables, which can change the program `orca` runs');
+  if (args.some((word) => word.dynamic || word.glob || word.expanding)) return no('Orca guide arguments must be literal');
+  if (args[0]?.value !== 'skills' || args[1]?.value !== 'get'
+      || !/^[a-z0-9][a-z0-9-]*$/.test(args[2]?.value || '')) {
+    return no('only `orca skills get <topic>` is read-only');
+  }
+  let mode = false;
+  let json = false;
+  for (let index = 3; index < args.length; index += 1) {
+    const flag = args[index].value;
+    if (flag === '--json' && !json) { json = true; continue; }
+    if (['--full', '--references', '--reference'].includes(flag) && !mode) {
+      mode = true;
+      if (flag === '--reference'
+          && !/^(references\/)?[a-z0-9][a-z0-9-]*(\.md)?$/.test(args[++index]?.value || '')) {
+        return no('Orca reference must name a bundled guide reference');
+      }
+      continue;
+    }
+    return no('unknown or conflicting Orca guide option');
+  }
+  return OK;
+}
+
 function cmuxVerdict(args) {
   let k = 0;
   while (k < args.length && /^--(socket|password|window|workspace|surface)$/.test(args[k].value)) k += 2;
@@ -1453,6 +1482,7 @@ const COMMANDS = {
   sdid: sdiVerdict,
   clawket: clawketVerdict,
   cmux: cmuxVerdict,
+  orca: orcaVerdict,
   curl: curlVerdict,
   security: securityVerdict,
   rustup: toolchainVerdict('rustup', ['show', 'toolchain list', 'target list', 'component list', 'which']),
@@ -1542,6 +1572,27 @@ function classifySimple(words, ctx, depth = 0) {
   return rule(words.slice(k + 1), ctx, depth);
 }
 
+// Commands that can change a variable later commands inherit, and the prefixes
+// that still run them in the current shell.
+const VARIABLE_SETTERS = new Set(['export', 'read', 'set', 'unset', 'for']);
+const SHELL_PREFIXES = new Set(['!', 'command', 'builtin', 'time']);
+
+function segmentSetsVariables({ words }) {
+  if (words.some((w) => ASSIGN_RE.test(w.raw))) return true;
+  const head = words.find((w) => !SHELL_PREFIXES.has(w.value) && !w.value.startsWith('-'));
+  return Boolean(head) && VARIABLE_SETTERS.has(head.value);
+}
+
+// State shared by the segments of one command line. `setsVariables` covers the
+// whole line up front, since a loop body can run before a later assignment;
+// `${NAME:=value}` assigns wherever it appears.
+function createContext(cmd, segments) {
+  return {
+    pathModified: false,
+    setsVariables: /\$\{[^}]*=/.test(cmd.replace(/\\\n/g, '')) || segments.some(segmentSetsVariables),
+  };
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // Public API
 
@@ -1552,7 +1603,7 @@ function classifyBash(cmd) {
   }
   const lexed = lex(cmd);
   if (lexed.error) return { readOnly: false, reason: lexed.error, failingSegment: lexed.segment };
-  const ctx = { pathModified: false };
+  const ctx = createContext(cmd, lexed.segments);
   for (const seg of lexed.segments) {
     if (seg.words.length === 0) continue;
     const r = classifySimple(seg.words, ctx, 0);
@@ -1561,4 +1612,4 @@ function classifyBash(cmd) {
   return { readOnly: true, reason: 'every segment is read-only', failingSegment: null };
 }
 
-module.exports = { classifyBash, _internals: { lex, classifySimple, sedScriptVerdict, awkProgramVerdict, COMMANDS } };
+module.exports = { classifyBash, _internals: { lex, createContext, classifySimple, sedScriptVerdict, awkProgramVerdict, COMMANDS } };
