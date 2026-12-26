@@ -49,3 +49,6 @@ plugin/web/.vite/
 
 # Personal project command permissions
 .sdi/settings.local.json
+
+# Local scratch files
+.local/
