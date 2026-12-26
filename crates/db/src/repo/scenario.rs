@@ -3,7 +3,7 @@
 
 use crate::map_sqlite_err;
 use crate::repo::{fmt_ts, json, parsed, s, s_opt, ts, ts_opt};
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, Row, Transaction, TransactionBehavior};
 use sdi_core::error::{DomainError, DomainResult};
 use sdi_core::ids::{now, Id};
 use sdi_core::pattern::ClaimStatus;
@@ -48,6 +48,12 @@ pub fn insert(conn: &Connection, scenario: &Scenario) -> DomainResult<()> {
     Scenario::validate_depends_on(&scenario.short_code, &scenario.depends_on)?;
     // D29 — claim payload must be a valid JSON array of globs.
     validate_claimed_resources(&scenario.claimed_resources_json)?;
+    validate_flow_anchor(
+        conn,
+        &scenario.plan_id,
+        scenario.belongs_to_flow_id.as_deref(),
+        scenario.covers_flow_step.as_deref(),
+    )?;
     let tags = serde_json::to_string(&scenario.tags)
         .map_err(|e| DomainError::Validation(format!("encode tags: {e}")))?;
     let depends_on = serde_json::to_string(&scenario.depends_on)
@@ -165,25 +171,78 @@ pub fn resolve_ref(conn: &Connection, plan_id: &Id, reference: &str) -> DomainRe
     }
 }
 
-pub fn update_gwt(
+fn validate_flow_anchor(
+    conn: &Connection,
+    plan_id: &Id,
+    flow_id: Option<&str>,
+    step: Option<&str>,
+) -> DomainResult<()> {
+    let (flow_id, step) = match (flow_id, step) {
+        (None, None) => return Ok(()),
+        (Some(flow_id), Some(step)) => (flow_id, step),
+        _ => {
+            return Err(DomainError::Validation(
+                "flow and step must both be set or both be null".into(),
+            ))
+        }
+    };
+    let plan = super::plan::get(conn, plan_id)?;
+    let flow = super::user_flow::get(conn, &Id::from(flow_id))?;
+    if flow.project_id != plan.project_id {
+        return Err(DomainError::Validation(
+            "scenario flow must belong to the plan's project".into(),
+        ));
+    }
+    let steps = sdi_core::user_flow::UserFlow::parse_steps(&flow.steps_json)?;
+    if !steps
+        .iter()
+        .any(|candidate| candidate.idx.to_string() == step)
+    {
+        return Err(DomainError::Validation(
+            "scenario step must identify an existing flow step".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Missing anchor fields preserve their values; explicit null clears them.
+/// GWT is always validated. The merged pair is validated when either anchor field
+/// is present, so an anchor stored before validation existed never blocks a text
+/// correction.
+pub fn update_content(
     conn: &Connection,
     id: &Id,
     given: &str,
     when_clause: &str,
     then_clause: &str,
+    belongs_to_flow_id: Option<Option<String>>,
+    covers_flow_step: Option<Option<String>>,
 ) -> DomainResult<()> {
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(map_sqlite_err)?;
+    let current = get(&tx, id)?;
+    let anchor_requested = belongs_to_flow_id.is_some() || covers_flow_step.is_some();
+    let flow = belongs_to_flow_id.unwrap_or(current.belongs_to_flow_id);
+    let step = covers_flow_step.unwrap_or(current.covers_flow_step);
     Scenario::validate_gwt(given, when_clause, then_clause)?;
-    let n = conn
-        .execute(
-            "UPDATE scenarios SET given = ?1, when_clause = ?2, then_clause = ?3, updated_at = ?4 \
-             WHERE id = ?5",
-            params![given, when_clause, then_clause, fmt_ts(now()), id.as_str()],
-        )
-        .map_err(map_sqlite_err)?;
-    if n == 0 {
-        return Err(DomainError::NotFound(id.to_string()));
+    if anchor_requested {
+        validate_flow_anchor(&tx, &current.plan_id, flow.as_deref(), step.as_deref())?;
     }
-    Ok(())
+    tx.execute(
+        "UPDATE scenarios SET given = ?1, when_clause = ?2, then_clause = ?3, updated_at = ?4, \
+             belongs_to_flow_id = ?5, covers_flow_step = ?6 WHERE id = ?7",
+        params![
+            given,
+            when_clause,
+            then_clause,
+            fmt_ts(now()),
+            flow,
+            step,
+            id.as_str()
+        ],
+    )
+    .map_err(map_sqlite_err)?;
+    tx.commit().map_err(map_sqlite_err)
 }
 
 pub fn set_status(conn: &Connection, id: &Id, status: ScenarioStatus) -> DomainResult<()> {
@@ -438,6 +497,32 @@ mod tests {
             fetched.produced_via_pattern_id.as_deref(),
             Some(pat.id.as_str())
         );
+    }
+
+    #[test]
+    fn text_corrections_keep_an_anchor_stored_before_validation() {
+        let (pool, plan_id) = fixture();
+        let conn = pool.get().unwrap();
+        let s = mk(plan_id);
+        insert(&conn, &s).unwrap();
+        conn.execute(
+            "UPDATE scenarios SET covers_flow_step = '7' WHERE id = ?1",
+            params![s.id.as_str()],
+        )
+        .unwrap();
+
+        update_content(&conn, &s.id, "g2", "w2", "t2", None, None).unwrap();
+        let corrected = get(&conn, &s.id).unwrap();
+        assert_eq!(corrected.given, "g2");
+        assert_eq!(corrected.covers_flow_step.as_deref(), Some("7"));
+
+        let step = Some(Some("8".to_string()));
+        let err = update_content(&conn, &s.id, "g3", "w3", "t3", None, step).unwrap_err();
+        assert!(matches!(err, DomainError::Validation(_)));
+        assert_eq!(get(&conn, &s.id).unwrap().given, "g2");
+
+        update_content(&conn, &s.id, "g3", "w3", "t3", Some(None), Some(None)).unwrap();
+        assert!(get(&conn, &s.id).unwrap().covers_flow_step.is_none());
     }
 
     #[test]

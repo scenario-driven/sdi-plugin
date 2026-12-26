@@ -10,6 +10,13 @@ mirrored by the plugin manifest (`plugin/.claude-plugin/plugin.json`).
 
 ## [Unreleased]
 
+### Changed
+- `PUT /scenarios/:id` accepts optional `belongs_to_flow_id` and
+  `covers_flow_step`, so a scenario's flow anchor can be corrected without
+  replacing the scenario. Creating a scenario or changing its anchor now rejects
+  an anchor that is incomplete, points to another project's flow, or names a
+  missing step. See the [scenario update contract](docs/design/scenario-updates.md).
+
 ### Fixed
 - The delegation gate recognizes `orca skills get <topic>`, which prints a guide
   bundled with the Orca CLI, as read-only. Arguments must be literal and the

@@ -151,6 +151,17 @@ struct UpdateScenarioBody {
     when_clause: String,
     #[serde(rename = "then")]
     then_clause: String,
+    #[serde(default, deserialize_with = "nullable_update")]
+    belongs_to_flow_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_update")]
+    covers_flow_step: Option<Option<String>>,
+}
+
+fn nullable_update<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 async fn update(
@@ -160,7 +171,15 @@ async fn update(
 ) -> ApiResult<Json<Value>> {
     let conn = state.conn()?;
     let sid = Id::from(id);
-    repo::update_gwt(&conn, &sid, &b.given, &b.when_clause, &b.then_clause)?;
+    repo::update_content(
+        &conn,
+        &sid,
+        &b.given,
+        &b.when_clause,
+        &b.then_clause,
+        b.belongs_to_flow_id,
+        b.covers_flow_step,
+    )?;
     let fresh = repo::get(&conn, &sid)?;
     state.publish(EventEnvelope {
         kind: "scenario.updated".into(),
