@@ -112,6 +112,12 @@ async fn create(
         created_at: now(),
         updated_at: now(),
     };
+    repo::validate_flow_anchor(
+        &conn,
+        &scenario.plan_id,
+        scenario.belongs_to_flow_id.as_deref(),
+        scenario.covers_flow_step.as_deref(),
+    )?;
     repo::insert(&conn, &scenario)?;
     let fresh = repo::get(&conn, &scenario.id)?;
     state.publish(EventEnvelope {

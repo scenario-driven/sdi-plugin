@@ -10,7 +10,8 @@ request contains either field, validation applies to the merged pair: both
 values are null, or both identify an existing flow and one of its steps. The flow belongs to the scenario plan's project.
 The step is the canonical decimal string of a `FlowStep.idx` value, so `"1"`
 identifies step 1 and `"01"` does not. Plan target-flow membership is not
-required. Scenario creation applies the same anchor integrity rules.
+required. `POST /scenarios` applies the same anchor integrity rules. Plan import
+stores scenarios as exported, including anchors that predate these rules.
 
 An immediate database transaction reads the stored scenario, merges the
 optional fields, validates the complete content, and writes the GWT, anchor,

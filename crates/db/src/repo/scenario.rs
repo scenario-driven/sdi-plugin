@@ -48,12 +48,6 @@ pub fn insert(conn: &Connection, scenario: &Scenario) -> DomainResult<()> {
     Scenario::validate_depends_on(&scenario.short_code, &scenario.depends_on)?;
     // D29 — claim payload must be a valid JSON array of globs.
     validate_claimed_resources(&scenario.claimed_resources_json)?;
-    validate_flow_anchor(
-        conn,
-        &scenario.plan_id,
-        scenario.belongs_to_flow_id.as_deref(),
-        scenario.covers_flow_step.as_deref(),
-    )?;
     let tags = serde_json::to_string(&scenario.tags)
         .map_err(|e| DomainError::Validation(format!("encode tags: {e}")))?;
     let depends_on = serde_json::to_string(&scenario.depends_on)
@@ -171,7 +165,10 @@ pub fn resolve_ref(conn: &Connection, plan_id: &Id, reference: &str) -> DomainRe
     }
 }
 
-fn validate_flow_anchor(
+/// Both fields empty, or a flow of the plan's project and one of its steps.
+/// Requests that set an anchor check it here; `insert` stores what it is given,
+/// so importing an exported plan keeps anchors that predate this rule.
+pub fn validate_flow_anchor(
     conn: &Connection,
     plan_id: &Id,
     flow_id: Option<&str>,
@@ -503,13 +500,9 @@ mod tests {
     fn text_corrections_keep_an_anchor_stored_before_validation() {
         let (pool, plan_id) = fixture();
         let conn = pool.get().unwrap();
-        let s = mk(plan_id);
+        let mut s = mk(plan_id);
+        s.covers_flow_step = Some("7".into());
         insert(&conn, &s).unwrap();
-        conn.execute(
-            "UPDATE scenarios SET covers_flow_step = '7' WHERE id = ?1",
-            params![s.id.as_str()],
-        )
-        .unwrap();
 
         update_content(&conn, &s.id, "g2", "w2", "t2", None, None).unwrap();
         let corrected = get(&conn, &s.id).unwrap();
