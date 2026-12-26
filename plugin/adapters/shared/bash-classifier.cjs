@@ -1331,19 +1331,24 @@ function securityVerdict(args) {
   return ['find-identity', 'find-certificate', 'list-keychains', 'show-keychain-info', 'verify-cert'].includes(sub) ? OK : no(`\`security ${sub}\` is not a read-only keychain query`);
 }
 
-// Orca — only bundled guide reads. Lifecycle and message commands mutate. The
-// launcher runs whatever program `ORCA_CLI_COMMAND` names, so a guide read also
-// requires that the command line sets no variable (`createContext`).
+// Orca — bundled guide reads and non-consuming mailbox inspection. Lifecycle,
+// message and delivery commands mutate. The launcher runs whatever program
+// `ORCA_CLI_COMMAND` names, so a read also requires that the command line sets
+// no variable (`createContext`).
 function orcaVerdict(args, ctx) {
   if (ctx.setsVariables !== false) return no('the command also sets shell variables, which can change the program `orca` runs');
-  if (args.some((word) => word.dynamic || word.glob || word.expanding)) return no('Orca guide arguments must be literal');
-  if (args[0]?.value !== 'skills' || args[1]?.value !== 'get'
-      || !/^[a-z0-9][a-z0-9-]*$/.test(args[2]?.value || '')) {
-    return no('only `orca skills get <topic>` is read-only');
-  }
+  if (args.some((word) => word.dynamic || word.glob || word.expanding)) return no('Orca arguments must be literal');
+  const command = args.slice(0, 2).map((word) => word.value).join(' ');
+  if (command === 'skills get') return orcaGuideVerdict(args.slice(2));
+  if (command === 'orchestration check') return orcaMailboxVerdict(args.slice(2), ctx);
+  return no('only `orca skills get <topic>` and `orca orchestration check` with --peek or --all are read-only');
+}
+
+function orcaGuideVerdict(args) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(args[0]?.value || '')) return no('`orca skills get` requires a guide topic');
   let mode = false;
   let json = false;
-  for (let index = 3; index < args.length; index += 1) {
+  for (let index = 1; index < args.length; index += 1) {
     const flag = args[index].value;
     if (flag === '--json' && !json) { json = true; continue; }
     if (['--full', '--references', '--reference'].includes(flag) && !mode) {
@@ -1357,6 +1362,31 @@ function orcaVerdict(args, ctx) {
     return no('unknown or conflicting Orca guide option');
   }
   return OK;
+}
+
+const ORCA_MAILBOX_VALUES = new Map([
+  ['--run', /^run_[A-Za-z0-9_-]+$/],
+  ['--terminal', /^term_[A-Za-z0-9_-]+$/],
+  ['--types', /^[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*$/],
+]);
+
+// A default `check` marks the messages it returns as handled; only `--peek` and
+// `--all` leave the mailbox unchanged.
+function orcaMailboxVerdict(args, ctx) {
+  if (!ctx.syntax || ctx.syntax.redirects || ctx.syntax.invalidChain) return no('Orca mailbox inspection rejects redirections and incomplete chains');
+  const seen = new Set();
+  for (let index = 0; index < args.length; index += 1) {
+    const [flag, ...parts] = args[index].value.split('=');
+    if (seen.has(flag)) return no(`duplicate Orca option \`${flag}\``);
+    seen.add(flag);
+    if (['--peek', '--all', '--json'].includes(flag)) {
+      if (parts.length) return no(`Orca option \`${flag}\` does not take a value`);
+    } else if (ORCA_MAILBOX_VALUES.has(flag)) {
+      const value = parts.length ? parts.join('=') : args[++index]?.value;
+      if (!value || !ORCA_MAILBOX_VALUES.get(flag).test(value)) return no(`invalid Orca option value for \`${flag}\``);
+    } else return no(`Orca option \`${flag}\` is not a proven inspection option`);
+  }
+  return seen.has('--peek') !== seen.has('--all') ? OK : no('Orca mailbox inspection requires exactly one of --peek or --all');
 }
 
 function cmuxVerdict(args) {
@@ -1586,9 +1616,10 @@ function segmentSetsVariables({ words }) {
 // State shared by the segments of one command line. `setsVariables` covers the
 // whole line up front, since a loop body can run before a later assignment;
 // `${NAME:=value}` assigns wherever it appears.
-function createContext(cmd, segments) {
+function createContext(cmd, { segments, syntax }) {
   return {
     pathModified: false,
+    syntax,
     setsVariables: /\$\{[^}]*=/.test(cmd.replace(/\\\n/g, '')) || segments.some(segmentSetsVariables),
   };
 }
@@ -1603,7 +1634,7 @@ function classifyBash(cmd) {
   }
   const lexed = lex(cmd);
   if (lexed.error) return { readOnly: false, reason: lexed.error, failingSegment: lexed.segment };
-  const ctx = createContext(cmd, lexed.segments);
+  const ctx = createContext(cmd, lexed);
   for (const seg of lexed.segments) {
     if (seg.words.length === 0) continue;
     const r = classifySimple(seg.words, ctx, 0);
