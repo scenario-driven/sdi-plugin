@@ -140,7 +140,7 @@ function evaluateCommandPolicy(command, options) {
   if (!policy.rules.length || typeof command !== 'string' || !command.trim()) return result;
   const parsed = lex(command);
   if (parsed.error || parsed.syntax.redirects || parsed.syntax.compounds || parsed.syntax.invalidChain) return result;
-  const ctx = createContext(command, parsed.segments);
+  const ctx = createContext(command, parsed);
   let directories = [realPath(options.cwd)];
   for (const segment of parsed.segments) {
     const verdict = classifySimple(segment.words, ctx);

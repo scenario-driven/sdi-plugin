@@ -16,6 +16,9 @@ mirrored by the plugin manifest (`plugin/.claude-plugin/plugin.json`).
   command must not set shell variables, because the launcher can be redirected
   to another program through its environment. Every other Orca command keeps its
   existing delegation restriction.
+- The delegation gate recognizes `orca orchestration check` with exactly one of
+  `--peek` or `--all` as read-only. Default checks, which mark messages as
+  handled, and acknowledgements keep the restriction, as do redirections.
 
 ## [0.11.1] - 2026-10-23
 

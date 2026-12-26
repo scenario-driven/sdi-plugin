@@ -232,7 +232,78 @@ async function hookFixture(t, host, mode = 'L5', active = true) {
   return f;
 }
 
+const orcaReads = [
+  'orca orchestration check --peek --json',
+  'orca orchestration check --all',
+  'orca orchestration check --run run_d96805166c06 --peek --json',
+  'orca orchestration check --all --terminal term_1234-abcd --types worker_done,escalation',
+  'orca orchestration check --types=worker_done --run=run_123 --terminal=term_123 --all',
+  "orca 'orchestration' check --peek --types 'worker_done,escalation'",
+  'command orca orchestration check --peek --json | cat',
+];
+const orcaDenials = [
+  'orca', 'orca --help', 'orca orchestration check',
+  'orca orchestration check --json',
+  'orca orchestration check --unread --json',
+  'orca orchestration check --peek --ack delivery_1',
+  'orca orchestration check --all --retry-request request_1',
+  'orca orchestration check --peek --all',
+  'orca orchestration check --peek --peek',
+  'orca orchestration check --all --json --json',
+  'orca orchestration check --peek --json=false',
+  'orca orchestration check --peek --unknown',
+  'orca orchestration check --peek --wait --timeout-ms 100',
+  'orca orchestration check --peek --run',
+  'orca orchestration check --peek --run --all',
+  'orca orchestration check --peek --run=wrong',
+  'orca orchestration check --peek --terminal=wrong',
+  'orca orchestration check --peek --types worker_done,',
+  'orca orchestration check --peek --run run_1 --run run_2',
+  'orca orchestration check --peek unexpected',
+  'orca orchestration check --peek --',
+  'orca orchestration send --peek',
+  'orca orchestration worker_done --peek',
+  'orca terminal close --all',
+  'orca orchestration check "$MODE" --json',
+  'orca orchestration check --peek --run "$RUN"',
+  'orca orchestration check --peek --types worker_*',
+  'orca orchestration check --peek --run $(echo run_1)',
+  'orca orchestration check --peek > mailbox.txt',
+  'orca orchestration check --peek > /dev/null',
+  'orca orchestration check --peek 2>&1',
+  'orca orchestration check --peek < /dev/null',
+  'orca orchestration check --peek && rm mailbox.txt',
+  'orca orchestration check --peek &&',
+  'orca orchestration check --peek ||',
+  'orca orchestration check --peek |',
+  'orca orchestration check --peek --environment remote',
+  'orca orchestration check --all --pairing-code code',
+  './orca orchestration check --peek',
+  'PATH=/tmp orca orchestration check --peek',
+  'ORCA_CLI_COMMAND=/tmp/other orca orchestration check --peek',
+  'env ORCA_CLI_COMMAND=/tmp/other orca orchestration check --all',
+  'export ORCA_CLI_COMMAND=/tmp/other; orca orchestration check --peek',
+];
+
+test('Orca classification admits only literal non-consuming mailbox inspection', () => {
+  for (const command of orcaReads) assert.equal(classifyBash(command).readOnly, true, command);
+  for (const command of orcaDenials) assert.equal(classifyBash(command).readOnly, false, command);
+});
+
 for (const host of ['claude', 'codex']) {
+  test(`${host}: Orca mailbox inspection passes without policy exceptions while mutations stay delegated`, async (t) => {
+    const f = await hookFixture(t, host, 'L3', false);
+    for (const command of orcaReads) {
+      const result = await f.run('Bash', { command });
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /permissionDecision.*(?:deny|ask)/, command);
+    }
+    for (const command of orcaDenials) {
+      const result = await f.run('Bash', { command });
+      assert.match(result.stdout, /delegation gate/, command);
+    }
+  });
+
   test(`${host}: policy grants shell delegation only, preserves main edits and native identity behavior`, async (t) => {
     const f = await hookFixture(t, host);
     writePolicy(f.root, ['orca orchestration send *']);
